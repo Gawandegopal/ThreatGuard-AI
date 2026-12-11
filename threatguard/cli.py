@@ -113,19 +113,114 @@ def scan_url_cmd(url: str = typer.Argument(..., help="URL to analyze, e.g. https
 
 
 # ---------------- Email ----------------
+def _scan_address_flow(address: str, *, address_only: bool, imap_server, imap_port: int, folder: str,
+                       limit: int, from_filter, subject_filter, password_env,
+                       online: bool, no_ml: bool, quiet: bool, json_out: bool):
+    """Shared flow for `scan email <address>` and `scan email-address <address>`."""
+    from .scanners.imap_scanner import fetch_and_scan, get_password, scan_address_only, suggest_imap_server
+    use_ml = not no_ml
+    if address_only:
+        scan = _run("Checking address...", lambda: scan_address_only(address), quiet, json_out)
+        _persist_and_show(scan, quiet=quiet, as_json=json_out)
+        if not quiet and not json_out:
+            console.print("[dim]Address-only mode: no mailbox was accessed. Omit --address-only and provide an IMAP app-password for a complete scan of the emails themselves.[/dim]")
+        return
+    password = ""
+    try:
+        password = get_password(password_env)
+    except RuntimeError as e:
+        console.print(f"[red]Error:[/red] {e}"); raise typer.Exit(code=2)
+    if not password:
+        if json_out or quiet:
+            console.print("[red]Error:[/red] no IMAP password available non-interactively. Set TG_IMAP_PASSWORD (or --password-env NAME) or run interactively.")
+            raise typer.Exit(code=2)
+        password = typer.prompt(f"IMAP password / app-password for {address}", hide_input=True)
+    server = imap_server or suggest_imap_server(address)
+    if not quiet and not json_out:
+        console.print(f"[dim]Connecting to IMAPS {server or '<unknown>'}:{imap_port}, folder {folder}, latest {limit} message(s)...[/dim]")
+    try:
+        scans = _run("Fetching & scanning emails...", lambda: fetch_and_scan(
+            address, password, imap_server=imap_server, imap_port=imap_port, folder=folder,
+            limit=limit, search_from=from_filter, subject_contains=subject_filter,
+            online=online, use_ml=use_ml, deep_attachments=True), quiet, json_out)
+    except RuntimeError as e:
+        console.print(f"[red]Error:[/red] {e}"); raise typer.Exit(code=2)
+    finally:
+        password = ""  # drop reference; never persisted
+    if not scans:
+        console.print("No messages matched (folder/search empty). Nothing was scanned - this is not a 'clean' result.")
+        raise typer.Exit(code=1)
+    if json_out:
+        docs = []
+        for s in scans:
+            r = s["result"]
+            sid = _db().save(s["name"], s["type"], r, {"summary": r.summary, **s.get("details", {})})
+            docs.append({"scan_id": sid, "name": s["name"], "type": s["type"], "risk_score": r.score,
+                         "risk_level": r.level, "classification": r.classification, "summary": r.summary,
+                         "findings": [f.to_dict() for f in r.findings], "details": s.get("details", {})})
+        typer.echo(json.dumps({"address": address, "emails_scanned": len(docs), "results": docs}, indent=2, default=str))
+    elif quiet:
+        for s in scans:
+            _persist_and_show(s, quiet=True, as_json=False)
+    else:
+        for s in scans:
+            _persist_and_show(s, quiet=False, as_json=False)
+        t = Table(title=f"Mailbox scan summary for {address} ({len(scans)} email(s))")
+        t.add_column("Subject / Name"); t.add_column("Score"); t.add_column("Level")
+        for s in scans:
+            subj = str((s.get("details") or {}).get("headers", {}).get("subject", s["name"]))[:60]
+            t.add_row(subj, str(s["result"].score), s["result"].level)
+        console.print(t)
+
+
 @scan_app.command("email")
-def scan_email_cmd(path: str = typer.Argument(..., help="Path to .eml file"),
+def scan_email_cmd(path: str = typer.Argument(..., help="Path to .eml file OR an email address (e.g. you@gmail.com)"),
                    online: bool = typer.Option(False, "--online", help="Also run online reputation for embedded URLs"),
                    no_ml: bool = typer.Option(False, "--no-ml"),
+                   deep: bool = typer.Option(False, "--deep", help="Deep-scan attachment contents too (.eml mode)"),
+                   address_only: bool = typer.Option(False, "--address-only", help="Address mode: check address/DNS only, no mailbox login"),
+                   imap_server: Optional[str] = typer.Option(None, "--imap-server", help="IMAP host (auto-detected for Gmail/Outlook/Yahoo/iCloud)"),
+                   imap_port: int = typer.Option(993, "--imap-port"),
+                   folder: str = typer.Option("INBOX", "--folder"),
+                   limit: int = typer.Option(5, "--limit", "-n", help="Latest N emails to fetch"),
+                   from_filter: Optional[str] = typer.Option(None, "--from", help="Only emails from this sender/substring"),
+                   subject_filter: Optional[str] = typer.Option(None, "--subject", help="Only emails whose subject contains text"),
+                   password_env: Optional[str] = typer.Option(None, "--password-env", help="Env var holding IMAP password/app-password"),
                    quiet: bool = typer.Option(False, "-q", "--quiet"),
                    json_out: bool = typer.Option(False, "--json")):
-    """Analyze an .eml file (headers, phishing language, embedded URLs, attachments)."""
-    from .scanners.email_scanner import scan_email
+    """Analyze an .eml file, OR directly an email address: fetches the mailbox via IMAPS and completely scans each email."""
+    from .scanners.imap_scanner import looks_like_email
     resolved = Path(path)
+    if looks_like_email(path) and not resolved.is_file():
+        _scan_address_flow(path, address_only=address_only, imap_server=imap_server, imap_port=imap_port,
+                           folder=folder, limit=limit, from_filter=from_filter, subject_filter=subject_filter,
+                           password_env=password_env, online=online, no_ml=no_ml, quiet=quiet, json_out=json_out)
+        return
+    from .scanners.email_scanner import scan_email
     if not resolved.is_file():
-        console.print(f"[red]Error:[/red] file not found: {path}"); raise typer.Exit(code=2)
-    scan = _run("Analyzing email...", lambda: scan_email(resolved, online=online, use_ml=not no_ml), quiet, json_out)
+        console.print(f"[red]Error:[/red] file not found: {path} (or pass an email address to scan a mailbox directly)"); raise typer.Exit(code=2)
+    scan = _run("Analyzing email...", lambda: scan_email(resolved, online=online, use_ml=not no_ml, deep_attachments=deep), quiet, json_out)
     _persist_and_show(scan, quiet=quiet, as_json=json_out)
+
+
+@scan_app.command("email-address")
+def scan_email_address_cmd(address: str = typer.Argument(..., help="Email address, e.g. you@gmail.com"),
+                           address_only: bool = typer.Option(False, "--address-only", help="Check address/DNS only, no login"),
+                           imap_server: Optional[str] = typer.Option(None, "--imap-server"),
+                           imap_port: int = typer.Option(993, "--imap-port"),
+                           folder: str = typer.Option("INBOX", "--folder"),
+                           limit: int = typer.Option(5, "--limit", "-n"),
+                           from_filter: Optional[str] = typer.Option(None, "--from"),
+                           subject_filter: Optional[str] = typer.Option(None, "--subject"),
+                           password_env: Optional[str] = typer.Option(None, "--password-env"),
+                           online: bool = typer.Option(False, "--online"),
+                           no_ml: bool = typer.Option(False, "--no-ml"),
+                           quiet: bool = typer.Option(False, "-q", "--quiet"),
+                           json_out: bool = typer.Option(False, "--json")):
+    """Directly enter an email address: fetch its mailbox (IMAPS, app-password) and completely scan every fetched email."""
+    _scan_address_flow(address, address_only=address_only, imap_server=imap_server, imap_port=imap_port,
+                       folder=folder, limit=limit, from_filter=from_filter, subject_filter=subject_filter,
+                       password_env=password_env, online=online, no_ml=no_ml, quiet=quiet, json_out=json_out)
 
 
 # ---------------- File ----------------
@@ -240,7 +335,7 @@ def version_cmd():
     t = Table(title=f"ThreatGuard AI v{__version__} (v1.0: URL + Email + File)")
     t.add_column("Module"); t.add_column("Status")
     t.add_row("URL scanner", "available")
-    t.add_row("Email scanner (.eml)", "available")
+    t.add_row("Email scanner (.eml + direct address/IMAP)", "available")
     t.add_row("File scanner (static)", "available")
     t.add_row("Folder scanner", "available")
     t.add_row("Image scanner", "v1.1 roadmap - not in v1.0")

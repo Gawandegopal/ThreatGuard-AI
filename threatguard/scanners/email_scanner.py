@@ -34,16 +34,21 @@ def _body_text(msg) -> tuple[str, str, bool]:
     return "\n".join(plain), "\n".join(html), bool(html)
 
 
-def _scan_email_impl(path, online: bool = False, use_ml: bool = True) -> dict:
-    path = Path(path); findings: list[Finding] = []
+def _scan_email_impl(path, online: bool = False, use_ml: bool = True, deep_attachments: bool = False) -> dict:
+    path = Path(path)
     if not path.is_file():
         eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
         return {"name": str(path), "type": "email", "result": eng.assess([Finding("File not found", 0, "email", "heuristic", str(path))], "unknown", checks_ran=False), "details": {}}
-    size = path.stat().st_size
-    if size > settings.max_file_size_bytes:
+    if path.stat().st_size > settings.max_file_size_bytes:
         eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
-        return {"name": path.name, "type": "email", "result": eng.assess([Finding(f"File exceeds size limit ({size} bytes > {settings.max_file_size_bytes})", 0, "email", "heuristic")], "unknown", checks_ran=False), "details": {"size": size}}
-    raw = path.read_bytes()
+        return {"name": path.name, "type": "email", "result": eng.assess([Finding(f"File exceeds size limit ({path.stat().st_size} bytes > {settings.max_file_size_bytes})", 0, "email", "heuristic")], "unknown", checks_ran=False), "details": {"size": path.stat().st_size}}
+    return _analyze_raw(path.read_bytes(), path.name, online=online, use_ml=use_ml, deep_attachments=deep_attachments)
+
+
+def _analyze_raw(raw: bytes, name: str, online: bool = False, use_ml: bool = True, deep_attachments: bool = False) -> dict:
+    """Complete scan of one RFC822 message (from .eml file OR fetched via IMAP)."""
+    findings: list[Finding] = []
+    size = len(raw)
     msg = BytesParser(policy=policy.default).parsebytes(raw)
     hdr = analyze_headers(msg)
     plain, html, has_html = _body_text(msg)
@@ -54,8 +59,8 @@ def _scan_email_impl(path, online: bool = False, use_ml: bool = True) -> dict:
         findings.append(Finding("Reply-To / From mismatch", 20, "email", "heuristic", m,
                                 recommendation="Replying may go to an attacker; contact the sender via a known channel."))
     if not hdr["authentication_results_present"]:
-        findings.append(Finding("No SPF/DKIM/DMARC Authentication-Results header in file", 8, "email", "info",
-                                "authenticity could not be verified from the file (statuses reported as unavailable)"))
+        findings.append(Finding("No SPF/DKIM/DMARC Authentication-Results header in message", 8, "email", "info",
+                                "authenticity could not be verified from the message (statuses reported as unavailable)"))
     else:
         for proto in ("spf", "dkim", "dmarc"):
             st = hdr[proto]
@@ -113,17 +118,46 @@ def _scan_email_impl(path, online: bool = False, use_ml: bool = True) -> dict:
         if ext in {".doc", ".docm", ".xls", ".xlsm", ".ppt", ".pptm"}:
             findings.append(Finding(f"Macro-capable Office attachment: {fname}", 15, "email", "heuristic", ext,
                                     recommendation="Do not enable macros."))
+        if deep_attachments and payload and len(payload) <= settings.max_file_size_bytes:
+            # Deep static scan of the attachment bytes (temp file, never executed, deleted after).
+            import tempfile
+            from .file_scanner import scan_file as _scan_file
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(delete=False, suffix=ext or ".bin") as tf:
+                    tf.write(payload); tmp = Path(tf.name)
+                ar = _scan_file(tmp)
+                att["deep_scan"] = {"risk_score": ar["result"].score, "risk_level": ar["result"].level,
+                                   "findings": [f.title for f in ar["result"].findings if f.weight]}
+                for f in ar["result"].findings:
+                    if f.weight:
+                        findings.append(Finding(f"Attachment {fname}: {f.title}", f.weight, "email", f.method,
+                                                f.evidence, confidence=f.confidence, recommendation=f.recommendation))
+            except Exception as _e:
+                att["deep_scan"] = {"status": "unavailable", "reason": type(_e).__name__}
+            finally:
+                if tmp is not None:
+                    try: tmp.unlink(missing_ok=True)
+                    except OSError: pass
     details["attachments"] = attachments
 
     eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
     cls = "likely phishing" if any(f.weight >= 20 for f in findings) else "unknown"
-    return {"name": path.name, "type": "email", "result": eng.assess(findings, cls), "details": details}
+    return {"name": name, "type": "email", "result": eng.assess(findings, cls), "details": details}
 
 
-def scan_email(path, online: bool = False, use_ml: bool = True) -> dict:
+def scan_email_bytes(raw: bytes, name: str = "email (IMAP)", online: bool = False, use_ml: bool = True, deep_attachments: bool = False) -> dict:
+    """Scan raw RFC822 bytes fetched from a mailbox (IMAP). Same complete analysis as .eml."""
+    if len(raw) > settings.max_file_size_bytes:
+        eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
+        return {"name": name, "type": "email", "result": eng.assess([Finding("Email exceeds size limit", 0, "email", "heuristic")], "unknown", checks_ran=False), "details": {"size": len(raw)}}
+    return _analyze_raw(raw, name, online=online, use_ml=use_ml, deep_attachments=deep_attachments)
+
+
+def scan_email(path, online: bool = False, use_ml: bool = True, deep_attachments: bool = False) -> dict:
     """Public wrapper: unreadable files become UNKNOWN, never tracebacks."""
     try:
-        return _scan_email_impl(path, online=online, use_ml=use_ml)
+        return _scan_email_impl(path, online=online, use_ml=use_ml, deep_attachments=deep_attachments)
     except (OSError, PermissionError) as ex:
         eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
         return {"name": str(path), "type": "email",

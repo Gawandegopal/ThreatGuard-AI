@@ -32,7 +32,8 @@ python main.py train --dataset datasets/sample_urls.csv   # optional ML model
 | Command | Description |
 |---|---|
 | `python main.py scan url <url> [--check-redirects] [--no-online] [--no-ml] [--json] [--quiet]` | URL lexical/DNS/SSL analysis + optional ML & reputation. **No HTTP fetch by default.** |
-| `python main.py scan email <file.eml> [--online]` | Headers + SPF/DKIM/DMARC-as-presented, phishing language, embedded URLs, attachment risk |
+| `python main.py scan email <file.eml> [--online] [--deep]` | Headers + SPF/DKIM/DMARC-as-presented, phishing language, embedded URLs, attachment risk |
+| `python main.py scan email you@gmail.com` / `scan email-address you@gmail.com [--limit 5] [--from X] [--subject Y]` | **Direct address:** logs in via IMAPS (app-password prompted or `TG_IMAP_PASSWORD`), fetches recent mail, completely scans each email incl. attachments. `--address-only` = no-login address/DNS check only (labelled as such) |
 | `python main.py scan file <file> [--clamav]` | Static malware analysis: hashes, magic vs extension, macros, PDF active content, archive bombs, YARA |
 | `python main.py scan folder <dir> [-r]` | Batch-scan a folder (score = worst file) |
 | `python main.py scan image/video <file>` | v1.1 roadmap stub (exits with explanation) |
