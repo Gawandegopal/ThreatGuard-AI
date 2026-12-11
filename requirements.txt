@@ -1,0 +1,11 @@
+# Core (required on Windows + Linux, Python >= 3.10)
+typer>=0.12
+rich>=13.0
+requests>=2.32
+scikit-learn>=1.4
+joblib>=1.3
+
+# Optional dependencies (enable extra features when installed):
+# yara-python>=4.5   # YARA rule scanning in file scanner
+# rarfile>=4.0       # RAR archive listing (also needs unrar/7z binary)
+# reportlab>=4.0     # not required: built-in minimal PDF writer is used

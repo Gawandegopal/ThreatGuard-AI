@@ -1,0 +1,12 @@
+From: PayPal Support <support@paypal-secure-verify.xyz>
+To: victim@example.com
+Reply-To: attacker@evil-mail.example
+Subject: URGENT: Your account will be closed - verify your account now
+Authentication-Results: mx.example.com; spf=fail smtp.mailfrom=paypal-secure-verify.xyz; dmarc=fail
+Content-Type: text/plain; charset=utf-8
+
+Dear customer,
+
+We detected unusual sign-in activity. Verify your account immediately or your
+account will be closed. Confirm your password at:
+http://paypal-secure-login.verify-account.xyz/confirm?user=victim

@@ -1,0 +1,131 @@
+"""Email (.eml) scanner: headers/auth-as-presented, phishing language, embedded
+URLs (passed to URL lexical+ML analysis; no HTTP fetch), attachment risk.
+Static analysis only - attachments are hashed/inspected by name+bytes, never executed/opened."""
+from __future__ import annotations
+import hashlib, re
+from email import policy
+from email.parser import BytesParser
+from pathlib import Path
+
+from ..analyzers.header_analyzer import analyze_headers
+from ..config import settings
+from ..core.risk_engine import Finding, RiskEngine
+from ..utils.validators import extract_urls, validate_url
+from .url_scanner import scan_url
+
+PHISH_PHRASES = ["verify your account", "confirm your password", "unusual sign-in", "account suspended",
+                 "payment failed", "your account will be closed", "act now", "urgent action required",
+                 "gift card", "wire transfer", "bank details", "login here", "click here to verify",
+                 "password expires", "security alert", "invoice attached", "enable macros"]
+URGENCY_RE = re.compile(r"\b(urgent|immediately|within 24 hours|final notice|last chance|act now)\b", re.I)
+DANGEROUS_EXTS = {".exe", ".scr", ".com", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".jar", ".msi", ".dll", ".lnk", ".hta", ".iso", ".img"}
+
+
+def _body_text(msg) -> tuple[str, str, bool]:
+    plain, html = [], []
+    for part in msg.walk():
+        ctype = part.get_content_type()
+        if ctype == "text/plain":
+            try: plain.append(part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "ignore"))
+            except Exception: pass
+        elif ctype == "text/html":
+            try: html.append(part.get_payload(decode=True).decode(part.get_content_charset() or "utf-8", "ignore"))
+            except Exception: pass
+    return "\n".join(plain), "\n".join(html), bool(html)
+
+
+def _scan_email_impl(path, online: bool = False, use_ml: bool = True) -> dict:
+    path = Path(path); findings: list[Finding] = []
+    if not path.is_file():
+        eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
+        return {"name": str(path), "type": "email", "result": eng.assess([Finding("File not found", 0, "email", "heuristic", str(path))], "unknown", checks_ran=False), "details": {}}
+    size = path.stat().st_size
+    if size > settings.max_file_size_bytes:
+        eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
+        return {"name": path.name, "type": "email", "result": eng.assess([Finding(f"File exceeds size limit ({size} bytes > {settings.max_file_size_bytes})", 0, "email", "heuristic")], "unknown", checks_ran=False), "details": {"size": size}}
+    raw = path.read_bytes()
+    msg = BytesParser(policy=policy.default).parsebytes(raw)
+    hdr = analyze_headers(msg)
+    plain, html, has_html = _body_text(msg)
+    body = plain + "\n" + html
+    details = {"headers": hdr, "size": size, "sha256": hashlib.sha256(raw).hexdigest(), "has_html": has_html}
+
+    for m in hdr["mismatches"]:
+        findings.append(Finding("Reply-To / From mismatch", 20, "email", "heuristic", m,
+                                recommendation="Replying may go to an attacker; contact the sender via a known channel."))
+    if not hdr["authentication_results_present"]:
+        findings.append(Finding("No SPF/DKIM/DMARC Authentication-Results header in file", 8, "email", "info",
+                                "authenticity could not be verified from the file (statuses reported as unavailable)"))
+    else:
+        for proto in ("spf", "dkim", "dmarc"):
+            st = hdr[proto]
+            if st == "fail":
+                findings.append(Finding(f"{proto.upper()} authentication FAIL (as presented in file)", 20, "email", "heuristic", f"{proto}={st}"))
+            elif st == "unavailable":
+                findings.append(Finding(f"{proto.upper()} status unavailable in file", 3, "email", "info", f"{proto}=unavailable"))
+    subj = hdr["subject"] or ""
+    if URGENCY_RE.search(subj):
+        findings.append(Finding("Urgency language in subject", 10, "email", "heuristic", subj[:120]))
+    low = body.lower()
+    hits = [p for p in PHISH_PHRASES if p in low]
+    if hits:
+        findings.append(Finding(f"Phishing phrases in body ({len(hits)})", min(25, 8 * len(hits)), "email", "heuristic", ", ".join(hits[:6]),
+                                recommendation="Treat links/attachments as untrusted; verify via official channel."))
+    if has_html and not plain.strip():
+        findings.append(Finding("HTML-only email (no plain-text part)", 5, "email", "heuristic", "html-only body"))
+    # link text vs href mismatch in HTML
+    for text, href in re.findall(r'<a\s[^>]*href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, re.I | re.S):
+        clean_text = re.sub(r"<[^>]+>", "", href)  # href var reused below
+        visible = re.sub(r"<[^>]+>", "", text).strip()
+        if visible.startswith(("http", "www.")) and visible.strip(" /") != href.strip(" /"):
+            findings.append(Finding("Visible link text does not match actual hyperlink target", 20, "email", "heuristic",
+                                    f"text={visible[:80]} href={href[:120]}"))
+            break
+
+    urls = sorted(set(extract_urls(body)))
+    details["embedded_urls"] = urls
+    url_summaries = []
+    for u in urls[:10]:
+        r = scan_url(u, online=online, check_redirects=False, use_ml=use_ml)
+        url_summaries.append({"url": u, "risk_score": r["result"].score, "risk_level": r["result"].level,
+                              "findings": [f.title for f in r["result"].findings if f.weight]})
+        if r["result"].score >= 30:
+            findings.append(Finding("Embedded URL scored MEDIUM or higher", 15, "email", "heuristic",
+                                    f"{u[:100]} -> {r['result'].score}/100 ({r['result'].level})",
+                                    recommendation="Do not click embedded links; verify destination independently."))
+    details["embedded_url_analysis"] = url_summaries
+
+    attachments = []
+    for part in msg.walk():
+        fname = part.get_filename()
+        if not fname:
+            continue
+        payload = part.get_payload(decode=True) or b""
+        ext = Path(fname).suffix.lower()
+        att = {"name": fname, "size": len(payload), "sha256": hashlib.sha256(payload).hexdigest(), "content_type": part.get_content_type()}
+        attachments.append(att)
+        stem_parts = fname.split(".")
+        if ext in DANGEROUS_EXTS:
+            findings.append(Finding(f"Dangerous attachment type: {fname}", 30, "email", "signature", ext,
+                                    recommendation="Do not open; delete and verify with sender via trusted channel."))
+        if len(stem_parts) >= 3 and stem_parts[-2].lower() in {"pdf", "doc", "docx", "xls", "xlsx", "jpg", "png", "zip", "txt"}:
+            findings.append(Finding(f"Double-extension attachment: {fname}", 20, "email", "heuristic", fname))
+        if ext in {".doc", ".docm", ".xls", ".xlsm", ".ppt", ".pptm"}:
+            findings.append(Finding(f"Macro-capable Office attachment: {fname}", 15, "email", "heuristic", ext,
+                                    recommendation="Do not enable macros."))
+    details["attachments"] = attachments
+
+    eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
+    cls = "likely phishing" if any(f.weight >= 20 for f in findings) else "unknown"
+    return {"name": path.name, "type": "email", "result": eng.assess(findings, cls), "details": details}
+
+
+def scan_email(path, online: bool = False, use_ml: bool = True) -> dict:
+    """Public wrapper: unreadable files become UNKNOWN, never tracebacks."""
+    try:
+        return _scan_email_impl(path, online=online, use_ml=use_ml)
+    except (OSError, PermissionError) as ex:
+        eng = RiskEngine(settings.threshold_medium, settings.threshold_high, settings.threshold_critical)
+        return {"name": str(path), "type": "email",
+                "result": eng.assess([Finding(f"Email could not be read: {type(ex).__name__}", 0, "email", "info", str(ex)[:200])], "unknown", checks_ran=False),
+                "details": {"error": str(ex)[:300]}}
