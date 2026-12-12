@@ -14,7 +14,7 @@ heuristics, signature checks, machine learning, and optional reputation services
 ## Quick start
 
 ```bash
-git clone https://github.com/<you>/ThreatGuard-AI.git
+git clone https://github.com/Gawandegopal/ThreatGuard-AI.git
 cd ThreatGuard-AI
 python -m venv .venv
 # Windows: .venv\Scripts\activate   |   Linux/macOS: source .venv/bin/activate

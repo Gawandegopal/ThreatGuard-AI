@@ -3,7 +3,7 @@
 Requires Python 3.10+.
 
 ```bash
-git clone https://github.com/<you>/ThreatGuard-AI.git
+git clone https://github.com/Gawandegopal/ThreatGuard-AI.git
 cd ThreatGuard-AI
 python -m venv .venv
 # Windows:  .venv\Scripts\activate
