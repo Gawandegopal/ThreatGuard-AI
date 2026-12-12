@@ -18,7 +18,8 @@ def _header_lines(scan: dict):
              f"Risk level:   {scan.get('risk_level','UNKNOWN')}   (UNKNOWN != safe)",
              f"Classification: {scan.get('classification','unknown')}", "",
              "Findings (method: signature=confirmed pattern, heuristic=rule-based,",
-             "             ml_model=model prediction, external=reputation service, info):"]
+             "             ml_model=model prediction, external=reputation service,",
+             "             anomaly=z-score outlier vs baseline, info):"]
     for f in scan.get("findings", []):
         lines.append(f"  [+{f.get('weight',0)}] [{f.get('method','heuristic')}] {f.get('title','')}"
                      + (f"  ({f.get('evidence','')})" if f.get("evidence") else "")

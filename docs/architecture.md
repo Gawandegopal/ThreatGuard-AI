@@ -5,7 +5,7 @@ main.py -> threatguard/cli.py (Typer + Rich)
               |
    scanners/  |  url_scanner | email_scanner | file_scanner | folder_scanner
               |  (image/video: v1.1 stubs that say so honestly)
-   analyzers/ |  domain | header | metadata | hash | yara | qr (v1.1)
+   analyzers/ |  domain | header | metadata | hash | yara | qr (v1.1) | anomaly (z-score)
    ml/        |  feature_extractor (single source of truth) | train_model | predictor
    intelligence/ reputation.py (VirusTotal / URLhaus / Google Safe Browsing, read-only)
    core/      |  risk_engine | database (SQLite) | report_generator (txt/json/csv/pdf) | logger

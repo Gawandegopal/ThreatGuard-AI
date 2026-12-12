@@ -107,6 +107,18 @@ def scan_url(url: str, online: bool = True, check_redirects: bool = False, use_m
     if a["percent_encoding_count"] >= 5:
         findings.append(Finding("Heavy percent-encoding (obfuscation risk)", 8, "url", "heuristic", f"count={a['percent_encoding_count']}"))
 
+    # Z-score anomaly detection (upper-tail outliers vs benign baselines)
+    from ..analyzers.anomaly_analyzer import analyze_features, findings_from_anomalies
+    from ..utils.helpers import shannon_entropy as _ent
+    _anom = analyze_features({
+        "url_length": a["url_length"], "host_entropy": _ent(host),
+        "digit_count_in_host": a["digit_count_in_host"], "hyphen_count_in_host": a["hyphen_count"],
+        "subdomain_count": len(a["subdomains"]), "url_path_length": a["path_length"],
+    })
+    if _anom:
+        details["anomalies"] = _anom
+        findings.extend(findings_from_anomalies(_anom, "url"))
+
     # DNS + SSRF guard (no HTTP fetch by default)
     details["resolved_ips"] = resolve_host(host)
     blocked = is_private_or_reserved(host) and not settings.allow_private_ips

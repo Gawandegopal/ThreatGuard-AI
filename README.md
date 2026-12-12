@@ -45,6 +45,9 @@ python main.py train --dataset datasets/sample_urls.csv   # optional ML model
 ## What it detects
 - **URLs:** IP hosts, punycode, shorteners, brand impersonation, suspicious TLDs/keywords,
   `@` tricks, non-standard ports, long/deep URLs, TLS/DNS signals, redirect chains (opt-in).
+- **Z-score anomaly detection** (`analyzers/anomaly_analyzer.py`): upper-tail outliers vs benign
+  baselines for URL length/host entropy/digits/subdomains, file head entropy, email subject
+  length/link count — reported as `method=anomaly` with exact z-scores (separate from ML).
 - **Emails:** Reply-To spoofing, failed/missing SPF·DKIM·DMARC (as presented in-file),
   urgency/phishing phrases, link-text≠href tricks, dangerous/double-extension attachments.
 - **Files:** extension↔magic mismatch, high entropy, suspicious strings, macro projects,

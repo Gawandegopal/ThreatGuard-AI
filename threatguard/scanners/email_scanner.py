@@ -100,6 +100,13 @@ def _analyze_raw(raw: bytes, name: str, online: bool = False, use_ml: bool = Tru
                                     recommendation="Do not click embedded links; verify destination independently."))
     details["embedded_url_analysis"] = url_summaries
 
+    # Z-score anomalies: unusually long subject / many embedded links
+    from ..analyzers.anomaly_analyzer import analyze_features, findings_from_anomalies
+    _anom = analyze_features({"email_subject_length": len(subj), "embedded_url_count": len(urls)})
+    if _anom:
+        details["anomalies"] = _anom
+        findings.extend(findings_from_anomalies(_anom, "email", max_total_weight=12))
+
     attachments = []
     for part in msg.walk():
         fname = part.get_filename()

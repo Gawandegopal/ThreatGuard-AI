@@ -78,6 +78,12 @@ def _scan_file_impl(path, clamav: bool = False, run_yara: bool = True) -> dict:
 
     head = read_head(path, 4096)
     details["head_entropy"] = shannon_entropy(head)
+    if size > 4096:
+        from ..analyzers.anomaly_analyzer import analyze_features, findings_from_anomalies
+        _anom = analyze_features({"file_head_entropy": details["head_entropy"]})
+        if _anom:
+            details["anomalies"] = _anom
+            findings.extend(findings_from_anomalies(_anom, "file", max_total_weight=12))
     if details["head_entropy"] >= 7.5 and size > 4096:
         findings.append(Finding("High entropy in file head (packing/encryption heuristic)", 10, "file", "heuristic", f"entropy={details['head_entropy']}"))
 

@@ -9,7 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, asdict
 from typing import List
 
-# method: one of signature | heuristic | ml_model | external | info
+# method: one of signature | heuristic | ml_model | external | anomaly | info
 @dataclass
 class Finding:
     title: str
